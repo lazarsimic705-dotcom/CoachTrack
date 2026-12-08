@@ -10,9 +10,9 @@ from PIL import Image, ImageTk, ImageOps
 from Services import (
     list_teams, create_team, delete_team,
     list_players, add_player, update_player, delete_player,
-    list_trainings, create_training, delete_training, list_trainings, create_training, delete_training,
-    get_attendance, save_attendance,  add_photo, list_photos, delete_photo,
-    PHOTOS_DIR, upcoming_trainings,  attendance_stats, get_match_stats, save_match_stats,
+    list_trainings, create_training, delete_training,
+    get_attendance, save_attendance, add_photo, list_photos, delete_photo,
+    PHOTOS_DIR, upcoming_trainings, attendance_stats, get_match_stats, save_match_stats,
     goal_totals, get_player_photo, set_player_photo, progress_stats,
     send_message, list_messages, delete_message, get_user_plan,
 )
@@ -39,6 +39,7 @@ root.geometry("900x520")
 
 teams = []
 
+stats_dirty = True
 
 # ---------- pomocne ----------
 
@@ -57,13 +58,32 @@ def selected_training_id():
     return int(selection[0]) if selection else None
 
 
+def refresh_visible_stats():
+    global stats_dirty
+    if not stats_dirty:
+        return
+    if tabs.select() not in (str(stats_tab), str(progress_tab)):
+        return
+    team_id = current_team_id()
+    rows = progress_stats(user_id, team_id, PROGRESS_WINDOW) if team_id is not None else []
+    refresh_stats(rows)
+    refresh_progress(rows)
+    stats_dirty = False
+
+
+def mark_stats_dirty():
+    global stats_dirty
+    stats_dirty = True
+    refresh_visible_stats()
+
+
 def refresh_team_data():
     refresh_players()
     refresh_trainings()
     refresh_photos()
-    refresh_stats()
-    refresh_progress()
     refresh_messages()
+    mark_stats_dirty()
+
 
 # ---------- timovi ----------
 
@@ -96,7 +116,11 @@ def remove_team():
         messagebox.showinfo("CoachTrack", "Izaberi tim iz liste.")
         return
     if messagebox.askyesno("CoachTrack", "Obrisati tim sa svim igracima i treninzima?"):
-        delete_team(user_id, team_id)
+        try:
+            delete_team(user_id, team_id)
+        except ValueError as e:
+            messagebox.showwarning("CoachTrack", str(e))
+            return
         refresh_teams()
 
 
@@ -108,7 +132,7 @@ def refresh_players():
     players_tree.delete(*players_tree.get_children())
     team_id = current_team_id()
     if team_id is not None:
-        for player_id, name, position, note in list_players(team_id):
+        for player_id, name, position, note in list_players(user_id, team_id):
             players_tree.insert("", "end", iid=str(player_id),
                                 values=(name, position or "", note or ""))
     show_player_preview()
@@ -121,7 +145,7 @@ def show_player_preview(event=None):
         player_preview_image = None
         player_preview_label.config(image="", text="Izaberi igraca")
         return
-    file_name = get_player_photo(player_id)
+    file_name = get_player_photo(user_id, player_id)
     if not file_name:
         player_preview_image = None
         player_preview_label.config(image="", text="Nema slike")
@@ -147,7 +171,7 @@ def choose_player_photo():
     if not path:
         return
     try:
-        set_player_photo(player_id, path)
+        set_player_photo(user_id, player_id, path)
     except ValueError as e:
         messagebox.showwarning("CoachTrack", str(e))
         return
@@ -164,11 +188,12 @@ def new_player():
     position = simpledialog.askstring("Novi igrac", "Pozicija:") or ""
     note = simpledialog.askstring("Novi igrac", "Beleska (privatna):") or ""
     try:
-        add_player(team_id, name, position, note)
+        add_player(user_id, team_id, name, position, note)
     except ValueError as e:
         messagebox.showwarning("CoachTrack", str(e))
         return
     refresh_players()
+    mark_stats_dirty()
 
 
 def edit_player():
@@ -183,11 +208,12 @@ def edit_player():
     position = simpledialog.askstring("Izmena", "Pozicija:", initialvalue=old_position) or ""
     note = simpledialog.askstring("Izmena", "Beleska:", initialvalue=old_note) or ""
     try:
-        update_player(player_id, name, position, note)
+        update_player(user_id, player_id, name, position, note)
     except ValueError as e:
         messagebox.showwarning("CoachTrack", str(e))
         return
     refresh_players()
+    mark_stats_dirty()
 
 
 def remove_player():
@@ -196,8 +222,13 @@ def remove_player():
         messagebox.showinfo("CoachTrack", "Izaberi igraca iz liste.")
         return
     if messagebox.askyesno("CoachTrack", "Obrisati igraca?"):
-        delete_player(player_id)
+        try:
+            delete_player(user_id, player_id)
+        except ValueError as e:
+            messagebox.showwarning("CoachTrack", str(e))
+            return
         refresh_players()
+        mark_stats_dirty()
 
 
 # ---------- treninzi ----------
@@ -207,7 +238,7 @@ def refresh_trainings():
     team_id = current_team_id()
     if team_id is None:
         return
-    for training_id, title, starts_at, duration, plan, event_type in list_trainings(team_id):
+    for training_id, title, starts_at, duration, plan, event_type in list_trainings(user_id, team_id):
         trainings_tree.insert("", "end", iid=str(training_id),
                               values=(starts_at.strftime(DATE_FMT), title,
                                       event_type.capitalize(), duration, plan or ""))
@@ -244,14 +275,15 @@ def new_training():
         return
 
     plan = ""
-    if not is_match:  # plan vežbi se pita samo za trening
+    if not is_match:
         plan = simpledialog.askstring("Novi trening", "Plan vežbi:") or ""
     try:
-        create_training(team_id, title, starts_at, duration, plan, event_type)
+        create_training(user_id, team_id, title, starts_at, duration, plan, event_type)
     except ValueError as e:
         messagebox.showwarning("CoachTrack", str(e))
         return
     refresh_trainings()
+    mark_stats_dirty()
 
 
 def remove_training():
@@ -260,8 +292,13 @@ def remove_training():
         messagebox.showinfo("CoachTrack", "Izaberi trening iz liste.")
         return
     if messagebox.askyesno("CoachTrack", "Obrisati trening?"):
-        delete_training(training_id)
+        try:
+            delete_training(user_id, training_id)
+        except ValueError as e:
+            messagebox.showwarning("CoachTrack", str(e))
+            return
         refresh_trainings()
+        mark_stats_dirty()
 
 def open_attendance():
     training_id = selected_training_id()
@@ -269,7 +306,7 @@ def open_attendance():
         messagebox.showinfo("CoachTrack", "Izaberi trening iz liste.")
         return
 
-    rows = get_attendance(training_id)
+    rows = get_attendance(user_id, training_id)
     if not rows:
         messagebox.showinfo("CoachTrack", "U ovom timu nema igraca.")
         return
@@ -311,7 +348,7 @@ def open_attendance():
         row = tree.identify_row(event.y)
         if row:
             pid = int(row)
-            state[pid] = not state[pid]   # None -> True, True -> False, False -> True
+            state[pid] = not state[pid]
             refresh_row(pid)
 
     def all_present():
@@ -321,9 +358,14 @@ def open_attendance():
 
     def save():
         present_ids = {pid for pid, value in state.items() if value}
-        save_attendance(training_id, present_ids)
+        try:
+            save_attendance(user_id, training_id, present_ids)
+        except ValueError as e:
+            messagebox.showwarning("CoachTrack", str(e), parent=win)
+            return
         messagebox.showinfo("CoachTrack", "Prisustvo je sacuvano.", parent=win)
         win.destroy()
+        mark_stats_dirty()
 
     for pid in state:
         tree.insert("", "end", iid=str(pid), values=(names[pid], label(pid)))
@@ -343,7 +385,7 @@ def open_match_stats():
         messagebox.showinfo("CoachTrack", "Izaberi trening ili utakmicu iz liste.")
         return
 
-    rows = get_match_stats(training_id)
+    rows = get_match_stats(user_id, training_id)
     if not rows:
         messagebox.showinfo("CoachTrack", "U ovom timu nema igrača.")
         return
@@ -394,12 +436,13 @@ def open_match_stats():
     def save():
         values = {pid: (goals, assists) for pid, (goals, assists) in stats.items()}
         try:
-            save_match_stats(training_id, values)
+            save_match_stats(user_id, training_id, values)
         except ValueError as e:
             messagebox.showwarning("CoachTrack", str(e), parent=win)
             return
         messagebox.showinfo("CoachTrack", "Sacuvano.", parent=win)
         win.destroy()
+        mark_stats_dirty()
 
     for pid in stats:
         tree.insert("", "end", iid=str(pid), values=(names[pid], stats[pid][0], stats[pid][1]))
@@ -438,8 +481,7 @@ def make_avatar(parent, name):
     return canvas
 
 
-def refresh_stats():
-    # obriši stare redove (sve osim zaglavlja u redu 0)
+def refresh_stats(progress_rows):
     for widget in stats_grid.grid_slaves():
         if int(widget.grid_info()["row"]) > 0:
             widget.destroy()
@@ -450,11 +492,11 @@ def refresh_stats():
 
     # trend po igraču (isti proračun kao u tabu Napredak)
     trends = {}
-    for pid, name, pct_recent, pct_prev, c_recent, c_prev in progress_stats(team_id, PROGRESS_WINDOW):
+    for pid, name, pct_recent, pct_prev, c_recent, c_prev in progress_rows:
         trends[pid] = trend_of(pct_recent, pct_prev, c_recent, c_prev)
 
-    totals = goal_totals(team_id)
-    rows = attendance_stats(team_id)
+    totals = goal_totals(user_id, team_id)
+    rows = attendance_stats(user_id, team_id)
     rows.sort(key=lambda r: (r[4] is None, -(r[4] or 0), r[1]))
 
     for i, (player_id, name, total, came, percent) in enumerate(rows, start=1):
@@ -506,13 +548,10 @@ def trend_of(pct_recent, pct_prev, c_recent, c_prev):
     return 0, "→ isto"
 
 
-def refresh_progress():
+def refresh_progress(progress_rows):
     progress_tree.delete(*progress_tree.get_children())
-    team_id = current_team_id()
-    if team_id is None:
-        return
     rows = []
-    for player_id, name, pct_recent, pct_prev, c_recent, c_prev in progress_stats(team_id, PROGRESS_WINDOW):
+    for player_id, name, pct_recent, pct_prev, c_recent, c_prev in progress_rows:
         score, text = trend_of(pct_recent, pct_prev, c_recent, c_prev)
         rows.append((score, name, player_id, pct_recent, pct_prev, c_recent, c_prev, text))
     rows.sort(key=lambda r: (-r[0], r[1]))        # najbolji prvi
@@ -523,10 +562,6 @@ def refresh_progress():
         progress_tree.insert("", "end", iid=str(player_id),
                              values=(name, recent_text, prev_text, c_recent, c_prev, text),
                              tags=(tag,))
-
-def on_tab_changed(event=None):
-    refresh_stats()
-    refresh_progress()
 
 
 # ---------- Poruke ----------
@@ -545,7 +580,7 @@ def refresh_messages():
     team_id = current_team_id()
     if team_id is None:
         return
-    for message_id, author, body, created_at in list_messages(team_id):
+    for message_id, author, body, created_at in list_messages(user_id, team_id):
         message_bodies[message_id] = (author, created_at, body)
         one_line = body.replace("\n", " ")
         messages_tree.insert("", "end", iid=str(message_id),
@@ -600,7 +635,7 @@ def refresh_photos():
     photo_files.clear()
     team_id = current_team_id()
     if team_id is not None:
-        for photo_id, file_name, caption, created_at in list_photos(team_id):
+        for photo_id, file_name, caption, created_at in list_photos(user_id, team_id):
             photo_files[photo_id] = file_name
             photos_tree.insert("", "end", iid=str(photo_id),
                                values=(caption or "", created_at.strftime(DATE_FMT)))
@@ -636,7 +671,7 @@ def new_photo():
         return
     caption = simpledialog.askstring("Slika", "Opis slike:") or ""
     try:
-        add_photo(team_id, path, caption)
+        add_photo(user_id, team_id, path, caption)
     except ValueError as e:
         messagebox.showwarning("CoachTrack", str(e))
         return
@@ -649,7 +684,11 @@ def remove_photo():
         messagebox.showinfo("CoachTrack", "Izaberi sliku iz liste.")
         return
     if messagebox.askyesno("CoachTrack", "Obrisati sliku?"):
-        delete_photo(photo_id)
+        try:
+            delete_photo(user_id, photo_id)
+        except ValueError as e:
+            messagebox.showwarning("CoachTrack", str(e))
+            return
         refresh_photos()
 
 
@@ -670,6 +709,8 @@ ttk.Button(left, text="Obriši tim", command=remove_team, bootstyle="secondary-o
 
 tabs = ttk.Notebook(root)
 tabs.pack(side="left", fill="both", expand=True, padx=(0, 10), pady=10)
+# kad korisnik otvori Statistiku ili Napredak, osvezi ih ako su podaci stari
+tabs.bind("<<NotebookTabChanged>>", lambda event: refresh_visible_stats())
 
 # --- tab Igrači ---
 
