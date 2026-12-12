@@ -1,7 +1,7 @@
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-from Services import login, register
+from services import login, register
 
 
 def ask_login():
